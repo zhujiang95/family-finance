@@ -1,0 +1,741 @@
+/* ===== 家庭收支 family-finance · 页面交互 =====
+ * 四个标签页：工资（工资条录入 + 即时核对）/ 记账（收支流水 + 分类占比）/ 人情（来往账 + 按人汇总）/ 我的。
+ * 工资核对：应发合计−扣款合计=理论实发；差异=实发−理论实发；=0 绿色 ✓，≠0 红色提示。
+ */
+(function () {
+  'use strict';
+
+  var VERSION = window.FF.version;
+  var S = window.FF.store;
+
+  var state = { tab: 'salary', favorYear: 'all', favorMode: 'list' }; // favorMode: list | person
+
+  var CAT_ICONS = {
+    '餐饮': '🍜', '交通': '🚌', '购物': '🛍️', '居住': '🏠', '医疗': '💊',
+    '教育': '📚', '娱乐': '🎮', '人情': '🎁', '其他': '📦'
+  };
+  var EVT_ICONS = { '婚礼': '💒', '生日': '🎂', '满月': '🍼', '乔迁': '🏡', '探望': '🤝', '丧事': '🕯️', '其他': '📮' };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  // 金额格式化：¥ + 千分位 + 两位小数（负数带 -）
+  function fmt(n) {
+    n = +n || 0;
+    var neg = n < -0.004;
+    var v = Math.abs(n).toFixed(2);
+    var p = v.split('.');
+    p[0] = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (neg ? '-' : '') + '¥' + p[0] + '.' + p[1];
+  }
+  function monthLabel(m) {
+    var p = String(m || '').split('-');
+    return p[0] + '年' + parseInt(p[1], 10) + '月';
+  }
+  function dayLabel(d) {
+    var p = String(d || '').split('-');
+    return p[1] + '-' + p[2];
+  }
+  // 近 24 个月（含当月），倒序；编辑旧记录时补上其月份
+  function monthOptions(sel) {
+    var n = new Date();
+    var out = [];
+    for (var i = 0; i < 24; i++) {
+      var d = new Date(n.getFullYear(), n.getMonth() - i, 1);
+      out.push(d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2));
+    }
+    if (sel && out.indexOf(sel) < 0) out.unshift(sel);
+    var html = '';
+    out.forEach(function (m) {
+      html += '<option value="' + m + '"' + (m === sel ? ' selected' : '') + '>' + monthLabel(m) + '</option>';
+    });
+    return html;
+  }
+
+  var toastTimer = null;
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 1800);
+  }
+
+  /* ---------- 弹层 / 确认框 ---------- */
+  function openSheet(html) {
+    // 换新 sheetBody 节点：丢弃上一次弹层遗留的监听器
+    var old = $('sheetBody');
+    var fresh = old.cloneNode(false);
+    fresh.innerHTML = html;
+    old.parentNode.replaceChild(fresh, old);
+    $('sheetMask').classList.add('show');
+  }
+  function closeSheet() {
+    $('sheetMask').classList.remove('show');
+    $('sheetBody').innerHTML = '';
+  }
+  var confirmCb = null;
+  function confirmDo(title, msg, danger, cb) {
+    $('modalTitle').textContent = title;
+    $('modalMsg').textContent = msg;
+    var ok = $('modalOk');
+    ok.classList.toggle('danger', !!danger);
+    confirmCb = cb;
+    $('modalMask').classList.add('show');
+  }
+  function closeModal() {
+    $('modalMask').classList.remove('show');
+    confirmCb = null;
+  }
+
+  /* ---------- 渲染：工资页 ---------- */
+  function diffBadge(rec) {
+    var g = 0, d = 0;
+    rec.gross.forEach(function (r) { g += r.amount; });
+    rec.deduct.forEach(function (r) { d += r.amount; });
+    var diff = Math.round((rec.actual - (g - d)) * 100) / 100;
+    if (Math.abs(diff) < 0.005) return '<span class="diff-badge ok">✓ 一致</span>';
+    return '<span class="diff-badge bad">差 ' + fmt(diff) + '</span>';
+  }
+  function renderSalary() {
+    var tm = S.thisMonth();
+    var ty = tm.slice(0, 4);
+    var sumM = 0, sumY = 0;
+    S.salary.forEach(function (r) {
+      if (r.month === tm) sumM += r.actual;
+      if (r.month.slice(0, 4) === ty) sumY += r.actual;
+    });
+    $('statMonth').textContent = fmt(sumM);
+    $('statYear').textContent = fmt(sumY);
+
+    var wrap = $('salaryWrap');
+    if (!S.salary.length) {
+      wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">💵</div>' +
+        '还没有工资记录<br>点右下角「＋ 工资」录入工资条</div>';
+      return;
+    }
+    // 按月分组倒序
+    var groups = {};
+    S.salary.forEach(function (r) {
+      (groups[r.month] = groups[r.month] || []).push(r);
+    });
+    var months = Object.keys(groups).sort().reverse();
+    var html = '';
+    months.forEach(function (m) {
+      var arr = groups[m].slice().sort(function (a, b) { return a.job < b.job ? -1 : a.job > b.job ? 1 : 0; });
+      var sum = 0;
+      arr.forEach(function (r) { sum += r.actual; });
+      html += '<div class="mo-head">' + monthLabel(m) + '<span class="mo-sum">实发合计 ' + fmt(sum) + '</span></div>';
+      html += '<div class="rec-card">';
+      arr.forEach(function (r) {
+        html += '<div class="rec-row" data-sid="' + r.id + '">' +
+          '<div class="rec-main"><div class="rec-name">' + esc(r.job) + '</div>' +
+          (r.note ? '<div class="rec-sub">' + esc(r.note) + '</div>' : '') + '</div>' +
+          '<div class="rec-right"><div class="rec-amt">' + fmt(r.actual) + '</div>' + diffBadge(r) + '</div>' +
+          '</div>';
+      });
+      html += '</div>';
+    });
+    wrap.innerHTML = html;
+    $('dataVer').textContent = S.metaSalary.ver || '';
+  }
+
+  /* ---------- 渲染：记账页 ---------- */
+  function renderExpense() {
+    var tm = S.thisMonth();
+    var income = 0, expense = 0;
+    var catSum = {};
+    S.expense.forEach(function (r) {
+      if (r.date.slice(0, 7) !== tm) return;
+      if (r.type === 'income') income += r.amount;
+      else {
+        expense += r.amount;
+        catSum[r.cat] = (catSum[r.cat] || 0) + r.amount;
+      }
+    });
+    $('expIncome').textContent = fmt(income);
+    $('expExpense').textContent = fmt(expense);
+    $('expBalance').textContent = fmt(income - expense);
+
+    // 分类占比：本月支出按分类横向条形
+    var cats = Object.keys(catSum).sort(function (a, b) { return catSum[b] - catSum[a]; });
+    var barHtml = '';
+    if (!cats.length) {
+      barHtml = '<div class="cat-empty">本月暂无支出</div>';
+    } else {
+      cats.forEach(function (c) {
+        var pct = expense > 0 ? Math.round(catSum[c] / expense * 100) : 0;
+        barHtml += '<div class="cat-bar"><div class="cb-top">' + CAT_ICONS[c] + ' ' + esc(c) +
+          '<span class="cb-amt">' + fmt(catSum[c]) + ' · ' + pct + '%</span></div>' +
+          '<div class="bar-track"><div class="bar-fill" style="width:' + Math.max(pct, 2) + '%"></div></div></div>';
+      });
+    }
+    $('catBars').innerHTML = barHtml;
+
+    var wrap = $('expenseWrap');
+    if (!S.expense.length) {
+      wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🧾</div>' +
+        '还没有账目<br>点右下角「＋ 记账」记一笔</div>';
+      return;
+    }
+    var groups = {};
+    S.expense.forEach(function (r) {
+      (groups[r.date.slice(0, 7)] = groups[r.date.slice(0, 7)] || []).push(r);
+    });
+    var months = Object.keys(groups).sort().reverse();
+    var html = '';
+    months.forEach(function (m) {
+      var arr = groups[m].slice().sort(function (a, b) {
+        return a.date === b.date ? b.ts - a.ts : (a.date < b.date ? 1 : -1);
+      });
+      var o = 0, i = 0;
+      arr.forEach(function (r) { if (r.type === 'income') i += r.amount; else o += r.amount; });
+      html += '<div class="mo-head">' + monthLabel(m) +
+        '<span class="mo-sum">支 ' + fmt(o) + ' · 收 ' + fmt(i) + '</span></div>';
+      html += '<div class="rec-card">';
+      arr.forEach(function (r) {
+        html += '<div class="rec-row" data-eid="' + r.id + '">' +
+          '<span class="cat-chip">' + CAT_ICONS[r.cat] + '</span>' +
+          '<div class="rec-main"><div class="rec-name">' + esc(r.cat) +
+          (r.note ? '<span class="rec-sub" style="display:inline;font-weight:400"> · ' + esc(r.note) + '</span>' : '') + '</div>' +
+          '<div class="rec-sub">' + dayLabel(r.date) + '</div></div>' +
+          '<div class="rec-right"><div class="rec-amt ' + (r.type === 'income' ? 'in' : 'out') + '">' +
+          (r.type === 'income' ? '+' + fmt(r.amount) : fmt(r.amount)) +
+          '</div></div></div>';
+      });
+      html += '</div>';
+    });
+    wrap.innerHTML = html;
+  }
+
+  /* ---------- 渲染：人情页 ---------- */
+  function favorYears() {
+    var ys = {};
+    S.favor.forEach(function (r) { ys[r.date.slice(0, 4)] = 1; });
+    return Object.keys(ys).sort().reverse();
+  }
+  function favorFiltered() {
+    var arr = S.favor.slice();
+    if (state.favorYear !== 'all') {
+      arr = arr.filter(function (r) { return r.date.slice(0, 4) === state.favorYear; });
+    }
+    arr.sort(function (a, b) {
+      return a.date === b.date ? b.ts - a.ts : (a.date < b.date ? 1 : -1);
+    });
+    return arr;
+  }
+  function renderFavor() {
+    // 年份下拉（全部 / 数据年份倒序）
+    var sel = $('favorYearSel');
+    var cur = state.favorYear;
+    var ys = favorYears();
+    if (cur !== 'all' && ys.indexOf(cur) < 0) { state.favorYear = cur = 'all'; }
+    var html = '<option value="all"' + (cur === 'all' ? ' selected' : '') + '>全部年份</option>';
+    ys.forEach(function (y) {
+      html += '<option value="' + y + '"' + (y === cur ? ' selected' : '') + '>' + y + '年</option>';
+    });
+    sel.innerHTML = html;
+    $('modeList').classList.toggle('on', state.favorMode === 'list');
+    $('modePerson').classList.toggle('on', state.favorMode === 'person');
+
+    var wrap = $('favorWrap');
+    if (!S.favor.length) {
+      wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🎁</div>' +
+        '还没有人情记录<br>点右下角「＋ 人情」记一笔</div>';
+      return;
+    }
+    var arr = favorFiltered();
+    if (!arr.length) {
+      wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🔍</div>该年份暂无人情记录</div>';
+      return;
+    }
+
+    if (state.favorMode === 'list') {
+      html = '<div class="rec-card">';
+      arr.forEach(function (r) {
+        html += '<div class="rec-row" data-vid="' + r.id + '">' +
+          '<span class="cat-chip">' + EVT_ICONS[r.event] + '</span>' +
+          '<div class="rec-main"><div class="rec-name">' + esc(r.person) +
+          '<span class="rec-tag" style="margin-left:6px">' + esc(r.event) + '</span></div>' +
+          '<div class="rec-sub">' + dayLabel(r.date) + (r.note ? ' · ' + esc(r.note) : '') +
+          ' · ' + (r.dir === 'out' ? '我们出' : '我们收') + '</div></div>' +
+          '<div class="rec-right"><div class="rec-amt ' + (r.dir === 'out' ? 'give' : 'in') + '">' +
+          (r.dir === 'out' ? '-' : '+') + fmt(r.amount) + '</div></div></div>';
+      });
+      html += '</div>';
+    } else {
+      // 按人汇总：累计出 / 累计收 / 净额（收−出）/ 最近一笔
+      var ppl = {};
+      arr.forEach(function (r) {
+        var p = ppl[r.person] = ppl[r.person] || { out: 0, inn: 0, last: '' };
+        if (r.dir === 'out') p.out += r.amount; else p.inn += r.amount;
+        if (r.date > p.last) p.last = r.date;
+      });
+      var names = Object.keys(ppl).sort(function (a, b) { return ppl[b].out + ppl[b].inn - (ppl[a].out + ppl[a].inn); });
+      html = '';
+      names.forEach(function (n) {
+        var p = ppl[n];
+        var net = Math.round((p.inn - p.out) * 100) / 100;
+        var cls = Math.abs(net) < 0.005 ? 'zero' : net > 0 ? 'pos' : 'neg';
+        html += '<div class="rec-card"><div class="rec-row">' +
+          '<span class="cat-chip">👤</span>' +
+          '<div class="rec-main"><div class="rec-name">' + esc(n) + '</div>' +
+          '<div class="rec-sub">出 ' + fmt(p.out) + ' · 收 ' + fmt(p.inn) +
+          (p.last ? ' · 最近 ' + p.last : '') + '</div></div>' +
+          '<div class="rec-right"><div class="person-net ' + cls + '">净 ' + fmt(net) + '</div>' +
+          '<div class="rec-sub" style="text-align:right">收−出</div></div></div></div>';
+      });
+    }
+    wrap.innerHTML = html;
+  }
+
+  /* ---------- 渲染：我的页 ---------- */
+  function renderMe() {
+    var server = window.XJ ? window.XJ.getServer() : '';
+    var syncOn = window.XJSync && window.XJSync.state.on;
+    $('meServer').textContent = server || '（本机模式）';
+    $('meSyncState').textContent = syncOn ? '已连接，自动同步中' : '本地模式（未连接数据中心）';
+    $('meVer').textContent = VERSION;
+    $('dataVer').textContent = S.metaSalary.ver || '';
+  }
+
+  function render() {
+    document.querySelectorAll('.tabbar button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.tab === state.tab);
+    });
+    document.querySelectorAll('.view').forEach(function (v) {
+      v.classList.toggle('active', v.id === 'view-' + state.tab);
+    });
+    var fab = $('fab');
+    if (state.tab === 'salary') { fab.style.display = ''; fab.textContent = '＋ 工资'; }
+    else if (state.tab === 'expense') { fab.style.display = ''; fab.textContent = '＋ 记账'; }
+    else if (state.tab === 'favor') { fab.style.display = ''; fab.textContent = '＋ 人情'; }
+    else fab.style.display = 'none';
+    if (state.tab === 'salary') renderSalary();
+    else if (state.tab === 'expense') renderExpense();
+    else if (state.tab === 'favor') renderFavor();
+    else renderMe();
+  }
+
+  /* ---------- 工资表单（添加 / 编辑，含即时核对） ---------- */
+  function salRowHTML(name, amt) {
+    return '<div class="sal-row">' +
+      '<input class="sr-name" maxlength="30" placeholder="项目名" value="' + esc(name || '') + '">' +
+      '<input class="sr-amt" type="number" step="0.01" inputmode="decimal" placeholder="0.00" value="' + (amt ? amt : '') + '">' +
+      '<button type="button" class="sr-rm" data-act="rmRow">✕</button></div>';
+  }
+  function fillSalRows(containerId, tpl, rows) {
+    var html = '';
+    tpl.forEach(function (n) {
+      var v = 0;
+      rows.forEach(function (r) { if (r.name === n) v = r.amount; });
+      html += salRowHTML(n, v);
+    });
+    // 模板之外的自定义行也带上
+    rows.forEach(function (r) {
+      if (tpl.indexOf(r.name) < 0) html += salRowHTML(r.name, r.amount);
+    });
+    $(containerId).innerHTML = html;
+  }
+  function readSalRows(containerId) {
+    var rows = [];
+    $(containerId).querySelectorAll('.sal-row').forEach(function (row) {
+      var name = row.querySelector('.sr-name').value.trim().slice(0, 30);
+      if (!name) return;
+      var amt = parseFloat(row.querySelector('.sr-amt').value);
+      rows.push({ name: name, amount: isNaN(amt) ? 0 : Math.round(amt * 100) / 100 });
+    });
+    return rows;
+  }
+  function sumRows(containerId) {
+    var s = 0;
+    $(containerId).querySelectorAll('.sal-row').forEach(function (row) {
+      var amt = parseFloat(row.querySelector('.sr-amt').value);
+      if (!isNaN(amt)) s += amt;
+    });
+    return Math.round(s * 100) / 100;
+  }
+  // 即时核对：应发合计 / 扣款合计 / 理论实发 / 差异
+  function calcSalaryCheck() {
+    var g = sumRows('fGrossRows');
+    var d = sumRows('fDeductRows');
+    var theory = Math.round((g - d) * 100) / 100;
+    $('chkGross').textContent = fmt(g);
+    $('chkDeduct').textContent = fmt(d);
+    $('chkTheory').textContent = fmt(theory);
+    var box = $('chkDiff');
+    var raw = $('fActual').value.trim();
+    if (raw === '') {
+      box.className = 'chk-result idle';
+      box.textContent = '输入实发金额后自动核对';
+      return;
+    }
+    var actual = parseFloat(raw);
+    if (isNaN(actual)) {
+      box.className = 'chk-result idle';
+      box.textContent = '实发金额格式不对';
+      return;
+    }
+    var diff = Math.round((actual - theory) * 100) / 100;
+    if (Math.abs(diff) < 0.005) {
+      box.className = 'chk-result ok';
+      box.textContent = '✓ 与工资条一致';
+    } else {
+      box.className = 'chk-result bad';
+      box.textContent = '差异 ' + (diff > 0 ? '+' : '') + fmt(diff) + '，请核对';
+    }
+  }
+
+  function sheetSalary(rec) {
+    var isEdit = !!rec;
+    openSheet(
+      '<div class="f-title">' + (isEdit ? '编辑工资条' : '记工资') + '</div>' +
+      '<div class="f-sub">逐项填入工资条金额，底部自动核对差异</div>' +
+      '<div class="f-row2">' +
+      '<div class="f-field"><label>月份</label><select id="fMonth" class="f-select-in">' +
+      monthOptions(isEdit ? rec.month : S.thisMonth()) + '</select></div>' +
+      '<div class="f-field"><label>工作名</label><input id="fJob" class="f-input" maxlength="20" placeholder="如：工作A" value="' + esc(isEdit ? rec.job : '') + '"></div>' +
+      '</div>' +
+      '<div class="f-field"><label>应发项</label><div class="sal-sec">' +
+      '<div class="sal-sec-title">应发合计项目<button type="button" class="sal-add" data-act="addRow" data-target="fGrossRows">＋ 加一行</button></div>' +
+      '<div id="fGrossRows"></div></div></div>' +
+      '<div class="f-field"><label>扣款项</label><div class="sal-sec">' +
+      '<div class="sal-sec-title">扣款合计项目<button type="button" class="sal-add" data-act="addRow" data-target="fDeductRows">＋ 加一行</button></div>' +
+      '<div id="fDeductRows"></div></div></div>' +
+      '<div class="f-field"><label>实发金额（工资条上的到手数）</label><input id="fActual" class="f-input" type="number" step="0.01" inputmode="decimal" placeholder="0.00" value="' + (isEdit && rec.actual ? rec.actual : '') + '"></div>' +
+      '<div class="chk-area">' +
+      '<div class="chk-line">应发合计<b id="chkGross">¥0.00</b></div>' +
+      '<div class="chk-line">扣款合计<b id="chkDeduct">¥0.00</b></div>' +
+      '<div class="chk-line theory">理论实发（应发−扣款）<b id="chkTheory">¥0.00</b></div>' +
+      '<div class="chk-result idle" id="chkDiff">输入实发金额后自动核对</div>' +
+      '</div>' +
+      '<div class="f-field"><label>备注</label><input id="fNote" class="f-input" maxlength="100" placeholder="选填" value="' + esc(isEdit ? rec.note : '') + '"></div>' +
+      (isEdit ? '<div class="f-acts2"><button id="fDelete" class="btn danger">删除</button></div>' : '') +
+      '<button id="fSave" class="btn primary block f-submit">保存</button>'
+    );
+    fillSalRows('fGrossRows', S.GROSS_TPL, isEdit ? rec.gross : []);
+    fillSalRows('fDeductRows', S.DEDUCT_TPL, isEdit ? rec.deduct : []);
+    calcSalaryCheck();
+
+    var body = $('sheetBody');
+    body.addEventListener('input', function (e) {
+      if (e.target.closest('.sal-row') || e.target === $('fActual')) calcSalaryCheck();
+    });
+    body.addEventListener('click', function (e) {
+      var add = e.target.closest('[data-act="addRow"]');
+      if (add) {
+        $(add.dataset.target).insertAdjacentHTML('beforeend', salRowHTML('', ''));
+        return;
+      }
+      var rm = e.target.closest('[data-act="rmRow"]');
+      if (rm) {
+        rm.closest('.sal-row').remove();
+        calcSalaryCheck();
+      }
+    });
+    $('fSave').addEventListener('click', function () {
+      var raw = $('fActual').value.trim();
+      var actual = parseFloat(raw);
+      if (raw === '' || isNaN(actual)) { toast('请填写实发金额'); return; }
+      var data = {
+        month: $('fMonth').value,
+        job: $('fJob').value.trim() || '工资',
+        actual: Math.round(actual * 100) / 100,
+        gross: readSalRows('fGrossRows'),
+        deduct: readSalRows('fDeductRows'),
+        note: $('fNote').value.trim()
+      };
+      if (isEdit) S.salaryUpdate(rec.id, data);
+      else S.salaryAdd(data);
+      closeSheet();
+      toast(isEdit ? '已保存工资条' : '已记一笔工资');
+    });
+    if (isEdit) {
+      $('fDelete').addEventListener('click', function () {
+        confirmDo('删除工资条', '将删除 ' + monthLabel(rec.month) + '「' + rec.job + '」并同步到其他设备，确定？', true, function () {
+          S.salaryRemove(rec.id);
+          closeSheet();
+          toast('已删除');
+        });
+      });
+    }
+  }
+
+  /* ---------- 记账表单 ---------- */
+  function sheetExpense(rec) {
+    var isEdit = !!rec;
+    var type = isEdit ? rec.type : 'expense';
+    var cat = isEdit ? rec.cat : '餐饮';
+    var catHtml = '';
+    S.CATS.forEach(function (c) {
+      catHtml += '<button type="button" data-ecat="' + c + '"' + (c === cat ? ' class="on"' : '') + '>' + CAT_ICONS[c] + ' ' + c + '</button>';
+    });
+    openSheet(
+      '<div class="f-title">' + (isEdit ? '编辑账目' : '记一笔') + '</div>' +
+      '<div class="f-field"><label>类型</label><div class="type-chips">' +
+      '<button type="button" data-etype="expense"' + (type === 'expense' ? ' class="on expense"' : '') + '>支出</button>' +
+      '<button type="button" data-etype="income"' + (type === 'income' ? ' class="on income"' : '') + '>收入</button></div></div>' +
+      '<div class="f-field"><label>分类</label><div class="grid-chips">' + catHtml + '</div></div>' +
+      '<div class="f-row2">' +
+      '<div class="f-field"><label>日期</label><input id="fDate" class="f-input" type="date" value="' + (isEdit ? rec.date : S.todayStr()) + '"></div>' +
+      '<div class="f-field"><label>金额</label><input id="fAmount" class="f-input" type="number" step="0.01" inputmode="decimal" placeholder="0.00" value="' + (isEdit && rec.amount ? rec.amount : '') + '"></div>' +
+      '</div>' +
+      '<div class="f-field"><label>备注</label><input id="fNote" class="f-input" maxlength="50" placeholder="选填，≤50字" value="' + esc(isEdit ? rec.note : '') + '"></div>' +
+      (isEdit ? '<div class="f-acts2"><button id="fDelete" class="btn danger">删除</button></div>' : '') +
+      '<button id="fSave" class="btn primary block f-submit">保存</button>'
+    );
+    var body = $('sheetBody');
+    body.addEventListener('click', function (e) {
+      var t = e.target.closest('[data-etype]');
+      if (t) {
+        type = t.dataset.etype;
+        body.querySelectorAll('[data-etype]').forEach(function (x) {
+          x.className = x === t ? ('on ' + type) : '';
+        });
+        return;
+      }
+      var c = e.target.closest('[data-ecat]');
+      if (c) {
+        cat = c.dataset.ecat;
+        body.querySelectorAll('[data-ecat]').forEach(function (x) { x.classList.toggle('on', x === c); });
+      }
+    });
+    $('fSave').addEventListener('click', function () {
+      var amt = parseFloat($('fAmount').value);
+      if (isNaN(amt) || amt <= 0) { toast('请填写正确的金额'); return; }
+      var data = {
+        date: $('fDate').value || S.todayStr(),
+        type: type,
+        cat: cat,
+        amount: Math.round(amt * 100) / 100,
+        note: $('fNote').value.trim()
+      };
+      if (isEdit) S.expenseUpdate(rec.id, data);
+      else S.expenseAdd(data);
+      closeSheet();
+      toast(isEdit ? '已保存' : type === 'income' ? '已记收入 ' + fmt(data.amount) : '已记支出 ' + fmt(data.amount));
+    });
+    if (isEdit) {
+      $('fDelete').addEventListener('click', function () {
+        confirmDo('删除账目', '将删除该笔「' + rec.cat + ' ' + fmt(rec.amount) + '」并同步到其他设备，确定？', true, function () {
+          S.expenseRemove(rec.id);
+          closeSheet();
+          toast('已删除');
+        });
+      });
+    }
+  }
+
+  /* ---------- 人情表单 ---------- */
+  function sheetFavor(rec) {
+    var isEdit = !!rec;
+    var evt = isEdit ? rec.event : '婚礼';
+    var dir = isEdit ? rec.dir : 'out';
+    var evtHtml = '';
+    S.EVENTS.forEach(function (ev) {
+      evtHtml += '<button type="button" data-fevent="' + ev + '"' + (ev === evt ? ' class="on"' : '') + '>' + EVT_ICONS[ev] + ' ' + ev + '</button>';
+    });
+    openSheet(
+      '<div class="f-title">' + (isEdit ? '编辑人情' : '记人情') + '</div>' +
+      '<div class="f-row2">' +
+      '<div class="f-field"><label>日期</label><input id="fDate" class="f-input" type="date" value="' + (isEdit ? rec.date : S.todayStr()) + '"></div>' +
+      '<div class="f-field"><label>人名</label><input id="fPerson" class="f-input" maxlength="20" placeholder="如：张三" value="' + esc(isEdit ? rec.person : '') + '"></div>' +
+      '</div>' +
+      '<div class="f-field"><label>事件</label><div class="grid-chips">' + evtHtml + '</div></div>' +
+      '<div class="f-field"><label>方向</label><div class="type-chips">' +
+      '<button type="button" data-fdir="out"' + (dir === 'out' ? ' class="on expense"' : '') + '>我们出</button>' +
+      '<button type="button" data-fdir="in"' + (dir === 'in' ? ' class="on income"' : '') + '>我们收</button></div></div>' +
+      '<div class="f-field"><label>金额</label><input id="fAmount" class="f-input" type="number" step="0.01" inputmode="decimal" placeholder="0.00" value="' + (isEdit && rec.amount ? rec.amount : '') + '"></div>' +
+      '<div class="f-field"><label>备注</label><input id="fNote" class="f-input" maxlength="50" placeholder="选填，≤50字" value="' + esc(isEdit ? rec.note : '') + '"></div>' +
+      (isEdit ? '<div class="f-acts2"><button id="fDelete" class="btn danger">删除</button></div>' : '') +
+      '<button id="fSave" class="btn primary block f-submit">保存</button>'
+    );
+    var body = $('sheetBody');
+    body.addEventListener('click', function (e) {
+      var d = e.target.closest('[data-fdir]');
+      if (d) {
+        dir = d.dataset.fdir;
+        body.querySelectorAll('[data-fdir]').forEach(function (x) {
+          x.className = x === d ? ('on ' + (dir === 'out' ? 'expense' : 'income')) : '';
+        });
+        return;
+      }
+      var ev = e.target.closest('[data-fevent]');
+      if (ev) {
+        evt = ev.dataset.fevent;
+        body.querySelectorAll('[data-fevent]').forEach(function (x) { x.classList.toggle('on', x === ev); });
+      }
+    });
+    $('fSave').addEventListener('click', function () {
+      var person = $('fPerson').value.trim();
+      if (!person) { toast('请填写人名'); return; }
+      var amt = parseFloat($('fAmount').value);
+      if (isNaN(amt) || amt <= 0) { toast('请填写正确的金额'); return; }
+      var data = {
+        date: $('fDate').value || S.todayStr(),
+        person: person,
+        event: evt,
+        dir: dir,
+        amount: Math.round(amt * 100) / 100,
+        note: $('fNote').value.trim()
+      };
+      if (isEdit) S.favorUpdate(rec.id, data);
+      else S.favorAdd(data);
+      closeSheet();
+      toast(isEdit ? '已保存' : '已记人情');
+    });
+    if (isEdit) {
+      $('fDelete').addEventListener('click', function () {
+        confirmDo('删除人情', '将删除「' + rec.person + ' ' + rec.event + '」并同步到其他设备，确定？', true, function () {
+          S.favorRemove(rec.id);
+          closeSheet();
+          toast('已删除');
+        });
+      });
+    }
+  }
+
+  /* ---------- 备份 ---------- */
+  function exportBackup() {
+    var name = 'family-finance_' + S.todayStr().replace(/-/g, '') + '_v' + VERSION + '.json';
+    var json = JSON.stringify(S.exportJSON(), null, 2);
+    if (window.AndroidBridge && window.AndroidBridge.saveBackup) {
+      try {
+        window.AndroidBridge.saveBackup(json, name);
+        toast('已保存到 bak 目录：' + name);
+        return;
+      } catch (e) { /* 回退浏览器下载 */ }
+    }
+    var blob = new Blob([json], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 3000);
+    toast('已下载备份文件');
+  }
+
+  function bindImport() {
+    $('importInput').addEventListener('change', function () {
+      var file = this.files[0];
+      this.value = '';
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        var obj = null;
+        try { obj = JSON.parse(reader.result); } catch (e) { /* 忽略 */ }
+        if (!obj || (!Array.isArray(obj.salary) && !Array.isArray(obj.expense) && !Array.isArray(obj.favor))) {
+          toast('备份文件格式不对');
+          return;
+        }
+        confirmDo('导入备份', '将按 id 并集合并到现有数据（不覆盖已有内容），确定？', false, function () {
+          S.importJSON(obj);
+          toast('导入完成');
+        });
+      };
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  function bind() {
+    document.querySelectorAll('.tabbar button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.tab = b.dataset.tab;
+        render();
+      });
+    });
+
+    $('fab').addEventListener('click', function () {
+      if (state.tab === 'salary') sheetSalary(null);
+      else if (state.tab === 'expense') sheetExpense(null);
+      else if (state.tab === 'favor') sheetFavor(null);
+    });
+
+    $('btnHome').addEventListener('click', function () {
+      if (window.XJ) location.href = '../../index.html';
+    });
+
+    // 工资页：点行编辑
+    $('salaryWrap').addEventListener('click', function (e) {
+      var row = e.target.closest('[data-sid]');
+      if (!row) return;
+      var rec = S.salaryGet(row.dataset.sid);
+      if (rec) sheetSalary(rec);
+    });
+
+    // 记账页：点行编辑
+    $('expenseWrap').addEventListener('click', function (e) {
+      var row = e.target.closest('[data-eid]');
+      if (!row) return;
+      var rec = S.expenseGet(row.dataset.eid);
+      if (rec) sheetExpense(rec);
+    });
+
+    // 人情页：年份筛选 / 模式切换 / 点行编辑
+    $('favorYearSel').addEventListener('change', function () {
+      state.favorYear = this.value;
+      renderFavor();
+    });
+    $('modeList').addEventListener('click', function () {
+      state.favorMode = 'list';
+      renderFavor();
+    });
+    $('modePerson').addEventListener('click', function () {
+      state.favorMode = 'person';
+      renderFavor();
+    });
+    $('favorWrap').addEventListener('click', function (e) {
+      var row = e.target.closest('[data-vid]');
+      if (!row) return;
+      var rec = S.favorGet(row.dataset.vid);
+      if (rec) sheetFavor(rec);
+    });
+
+    // 我的页
+    $('opHome').addEventListener('click', function () {
+      if (window.XJ) location.href = '../../index.html';
+    });
+    $('opExport').addEventListener('click', exportBackup);
+    $('opImport').addEventListener('click', function () { $('importInput').click(); });
+    $('opClear').addEventListener('click', function () {
+      confirmDo('清空数据', '将删除全部工资、记账与人情记录并同步到其他设备，确定？', true, function () {
+        S.clearAll();
+        toast('已清空');
+      });
+    });
+
+    bindImport();
+
+    // 弹层关闭
+    $('sheetMask').addEventListener('click', function (e) {
+      if (e.target === this) closeSheet();
+    });
+    $('modalCancel').addEventListener('click', closeModal);
+    $('modalOk').addEventListener('click', function () {
+      var cb = confirmCb;
+      closeModal();
+      if (cb) cb();
+    });
+  }
+
+  function init() {
+    bind();
+    render();
+    S.onChange = render;
+    if (window.XJSync) {
+      window.XJSync.onChange = render;
+      window.XJSync.init();
+    }
+    window.addEventListener('focus', render);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) render();
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
