@@ -474,12 +474,27 @@
     S.CATS.forEach(function (c) {
       catHtml += '<button type="button" data-ecat="' + c + '"' + (c === cat ? ' class="on"' : '') + '>' + CAT_ICONS[c] + ' ' + c + '</button>';
     });
+    // 人情联动字段（仅新增模式）：分类=人情 时显示，保存后同步记入人情来往
+    var favorEvtHtml = '';
+    if (!isEdit) {
+      S.EVENTS.forEach(function (ev) {
+        favorEvtHtml += '<option value="' + ev + '"' + (ev === '其他' ? ' selected' : '') + '>' + ev + '</option>';
+      });
+    }
     openSheet(
       '<div class="f-title">' + (isEdit ? '编辑账目' : '记一笔') + '</div>' +
       '<div class="f-field"><label>类型</label><div class="type-chips">' +
       '<button type="button" data-etype="expense"' + (type === 'expense' ? ' class="on expense"' : '') + '>支出</button>' +
       '<button type="button" data-etype="income"' + (type === 'income' ? ' class="on income"' : '') + '>收入</button></div></div>' +
       '<div class="f-field"><label>分类</label><div class="grid-chips">' + catHtml + '</div></div>' +
+      (!isEdit ?
+      '<div id="fFavorExtra" style="display:none">' +
+      '<div class="f-row2">' +
+      '<div class="f-field"><label>人情对象</label><input id="fFavorPerson" class="f-input" maxlength="20" placeholder="张三（留空记未记名）"></div>' +
+      '<div class="f-field"><label>事件</label><select id="fFavorEvent" class="f-select-in">' + favorEvtHtml + '</select></div>' +
+      '</div>' +
+      '<div class="f-sub" style="padding-bottom:0">保存后将同时记入人情来往</div>' +
+      '</div>' : '') +
       '<div class="f-row2">' +
       '<div class="f-field"><label>日期</label><input id="fDate" class="f-input" type="date" value="' + (isEdit ? rec.date : S.todayStr()) + '"></div>' +
       '<div class="f-field"><label>金额</label><input id="fAmount" class="f-input" type="number" step="0.01" inputmode="decimal" placeholder="0.00" value="' + (isEdit && rec.amount ? rec.amount : '') + '"></div>' +
@@ -502,6 +517,8 @@
       if (c) {
         cat = c.dataset.ecat;
         body.querySelectorAll('[data-ecat]').forEach(function (x) { x.classList.toggle('on', x === c); });
+        var extra = $('fFavorExtra');
+        if (extra) extra.style.display = cat === '人情' ? '' : 'none';
       }
     });
     $('fSave').addEventListener('click', function () {
@@ -514,10 +531,30 @@
         amount: Math.round(amt * 100) / 100,
         note: $('fNote').value.trim()
       };
-      if (isEdit) S.expenseUpdate(rec.id, data);
-      else S.expenseAdd(data);
+      if (isEdit) {
+        S.expenseUpdate(rec.id, data);
+      } else {
+        var eid = S.expenseAdd(data);
+        var favorOk = false;
+        if (eid && cat === '人情') {
+          try {
+            favorOk = !!S.favorAdd({
+              date: data.date,
+              person: ($('fFavorPerson') && $('fFavorPerson').value.trim()) || '未记名',
+              event: $('fFavorEvent') ? $('fFavorEvent').value : '其他',
+              dir: type === 'income' ? 'in' : 'out',
+              amount: data.amount,
+              note: '来自记账' + (data.note ? '·' + data.note : '')
+            });
+          } catch (e2) { favorOk = false; }
+        }
+        var msg = type === 'income' ? '已记收入 ' + fmt(data.amount) : '已记支出 ' + fmt(data.amount);
+        closeSheet();
+        toast(favorOk ? msg + '，已同时记入人情来往' : msg);
+        return;
+      }
       closeSheet();
-      toast(isEdit ? '已保存' : type === 'income' ? '已记收入 ' + fmt(data.amount) : '已记支出 ' + fmt(data.amount));
+      toast('已保存');
     });
     if (isEdit) {
       $('fDelete').addEventListener('click', function () {
