@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>家庭收支</title>
-<link rel="stylesheet" href="css/style.css?v=20261224a">
+<link rel="stylesheet" href="css/style.css?v=20261227a">
 <!-- 暗夜模式：主题初始化与暗色样式（宿主提供，独立运行 404 忽略） -->
 <script src="../../js/theme.js"></script>
 <link rel="stylesheet" href="../../css/theme-dark.css?v=1.0.1">
@@ -18,7 +18,7 @@
       <div class="brand-seal">💰</div>
       <div class="brand-text">
         <h1>家庭收支</h1>
-        <span id="hdrSub">工资核对 · 记账 · 人情来往</span>
+        <span id="hdrSub">工资核对 · 记账 · 人情来往 · 水电燃</span>
       </div>
     </div>
     <div class="topbar-tools">
@@ -68,6 +68,29 @@
       <div id="favorWrap"></div>
     </div>
   </section>
+  <!-- 水电燃 -->
+  <section class="view" id="view-utility">
+    <div class="scroll-area">
+      <div class="favor-tools">
+        <div class="seg" id="utilKindSeg">
+          <button data-ukind="water" class="on">💧 水</button>
+          <button data-ukind="elec">⚡ 电</button>
+          <button data-ukind="gas">🔥 燃气</button>
+        </div>
+        <select class="f-select" id="utilYearSel"></select>
+      </div>
+      <div class="stat-line">
+        <div class="stat-box month"><b id="utilYearAmt">¥0.00</b><span>本年合计</span></div>
+        <div class="stat-box year"><b id="utilMonthAmt">¥0.00</b><span id="utilMonthName">本月缴费</span></div>
+        <div class="stat-box bal"><b id="utilAvg">—</b><span id="utilAvgName">单价均价</span></div>
+      </div>
+      <div class="util-acts">
+        <button class="btn" id="btnUtilCfg">⚙️ 阶梯价格</button>
+        <button class="btn primary" id="btnUtilRecord">✏️ 记录缴费</button>
+      </div>
+      <div id="utilWrap"></div>
+    </div>
+  </section>
   <!-- 我的 -->
   <section class="view" id="view-me">
     <div class="scroll-area">
@@ -80,14 +103,14 @@
             <span class="mi-sub" style="display:block">数据中心：<span id="meServer">—</span>（在主页⚙设置）</span>
           </span>
         </div>
-        <div class="me-about">分区：<b>finance.salary</b>（工资条）/ <b>finance.expense</b>（记账）/ <b>finance.favor</b>（人情来往）。<br>
-        多端各自新增记录会按 id 并集自动合并保留；同 id 记录本地优先。</div>
+        <div class="me-about">分区：<b>finance.salary</b>（工资条）/ <b>finance.expense</b>（记账）/ <b>finance.favor</b>（人情来往）/ <b>finance.utility</b>（水电燃）。<br>
+        多端各自新增记录会按 id 并集自动合并保留；同 id 记录本地优先，水电燃删除优先。</div>
       </div>
       <div class="me-card">
         <div class="mc-head">备份</div>
         <div class="me-item" id="opExport">
           <span class="mi-icon">📤</span>
-          <span class="mi-main">导出备份<span class="mi-sub" style="display:block">工资 / 记账 / 人情 存为 JSON 文件</span></span>
+          <span class="mi-main">导出备份<span class="mi-sub" style="display:block">工资 / 记账 / 人情 / 水电燃 存为 JSON 文件</span></span>
           <span class="mi-arrow">›</span>
         </div>
         <div class="me-item" id="opImport">
@@ -107,7 +130,7 @@
           <span class="mi-main">返回小家庭</span>
           <span class="mi-arrow">›</span>
         </div>
-        <div class="me-about">家庭收支 v<span id="meVer">—</span><br>小家庭 · 工资核对 / 记账 / 人情来往，NAS 多端同步</div>
+        <div class="me-about">家庭收支 v<span id="meVer">—</span><br>小家庭 · 工资核对 / 记账 / 人情来往 / 水电燃，NAS 多端同步</div>
       </div>
     </div>
   </section>
@@ -123,6 +146,10 @@
   <button id="tab-expense" data-tab="expense">
     <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 9h16M9 3v4M15 3v4M9.5 14.5h5"/></svg>
     <span>记账</span>
+  </button>
+  <button id="tab-utility" data-tab="utility">
+    <svg viewBox="0 0 24 24"><path d="M12 3.5s6 6.6 6 10.8a6 6 0 0 1-12 0C6 10.1 12 3.5 12 3.5z"/><path d="M12.6 11.5l-2.3 3h2.6l-2.3 3"/></svg>
+    <span>水电燃</span>
   </button>
   <button id="tab-favor" data-tab="favor">
     <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.6-9-9a4.6 4.6 0 0 1 9-1.6A4.6 4.6 0 0 1 21 11c-2 4.4-9 9-9 9z"/></svg>
@@ -158,9 +185,9 @@
 <div class="data-ver" id="dataVer"></div>
 
 <!-- 宿主环境（小家庭加载时存在；独立运行时 404 忽略） -->
-<script src="../../js/host.js?v=1.5.0"></script>
+<script src="../../js/host.js?v=1.9.0"></script>
 <script src="../../js/sync.js?v=1.5.0"></script>
-<script src="js/store.js?v=20261224b"></script>
-<script src="js/app.js?v=20261224b"></script>
+<script src="js/store.js?v=20261227a"></script>
+<script src="js/app.js?v=20261227a"></script>
 </body>
 </html>

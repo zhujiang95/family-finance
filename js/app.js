@@ -1,5 +1,6 @@
 /* ===== 家庭收支 family-finance · 页面交互 =====
- * 四个标签页：工资（工资条录入 + 即时核对）/ 记账（收支流水 + 分类占比）/ 人情（来往账 + 按人汇总）/ 我的。
+ * 五个标签页：工资（工资条录入 + 即时核对）/ 记账（收支流水 + 分类占比）/ 人情（来往账 + 按人汇总）/
+ *   水电燃（水/电/燃账单 + 阶梯价 + 月度趋势 + 自动同步记账）/ 我的。
  * 工资核对：应发合计−扣款合计=理论实发；差异=实发−理论实发；=0 绿色 ✓，≠0 红色提示。
  */
 (function () {
@@ -8,13 +9,15 @@
   var VERSION = window.FF.version;
   var S = window.FF.store;
 
-  var state = { tab: 'salary', favorYear: 'all', favorMode: 'list' }; // favorMode: list | person
+  var state = { tab: 'salary', favorYear: 'all', favorMode: 'list', utilKind: 'water', utilYear: String(new Date().getFullYear()) }; // favorMode: list | person
 
   var CAT_ICONS = {
     '餐饮': '🍜', '交通': '🚌', '购物': '🛍️', '居住': '🏠', '医疗': '💊',
     '教育': '📚', '娱乐': '🎮', '人情': '🎁', '其他': '📦'
   };
   var EVT_ICONS = { '婚礼': '💒', '生日': '🎂', '满月': '🍼', '乔迁': '🏡', '探望': '🤝', '丧事': '🕯️', '其他': '📮' };
+  // 水电燃：tab 文案 / 图标（种类名与用量单位取自 store 的 UTIL_KINDS）
+  var UTIL_TAB = { water: { tab: '水', icon: '💧' }, elec: { tab: '电', icon: '⚡' }, gas: { tab: '燃气', icon: '🔥' } };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -293,6 +296,147 @@
     wrap.innerHTML = html;
   }
 
+  /* ---------- 渲染：水电燃页 ---------- */
+  function utilKindInfo(k) {
+    for (var i = 0; i < S.UTIL_KINDS.length; i++) if (S.UTIL_KINDS[i].k === k) return S.UTIL_KINDS[i];
+    return S.UTIL_KINDS[0];
+  }
+  function utilYearList() {
+    var ys = {};
+    S.utilBills(state.utilKind).forEach(function (b) { ys[b.ym.slice(0, 4)] = 1; });
+    ys[String(new Date().getFullYear())] = 1;
+    return Object.keys(ys).sort().reverse();
+  }
+  // 单价 = 金额÷用量；无用量显示 —
+  function utilPriceTxt(amount, usage, unit) {
+    if (!(usage > 0) || !(amount > 0)) return '—';
+    return '¥' + (Math.round(amount / usage * 100) / 100).toFixed(2) + '/' + unit;
+  }
+  // 涨跌箭头：null/无基数 → —；涨红跌绿（费用口径）
+  function utilPctSpan(p) {
+    if (p === null || p === undefined || isNaN(p)) return '<span class="tp-flat">—</span>';
+    if (Math.abs(p) < 0.05) return '<span class="tp-flat">0.0%</span>';
+    var up = p > 0;
+    return '<span class="' + (up ? 'tp-up' : 'tp-down') + '">' + (up ? '▲' : '▼') + ' ' + Math.abs(p).toFixed(1) + '%</span>';
+  }
+  // 折线下方的同比 / 环比 / 均价文字行（口径：参照月）
+  function utilTrendLines(st, ref, ki) {
+    var html = '<div class="trend-lines">';
+    if (!ref) {
+      return html + '<div class="tl-row"><span class="tl-k">暂无缴费记录，暂无同比 / 环比</span></div></div>';
+    }
+    var m = parseInt(ref.ym.slice(5), 10);
+    html += '<div class="tl-row"><span class="tl-k">' + m + '月同比（vs 去年同月）</span>' + utilPctSpan(ref.yoyPct) + '</div>' +
+      '<div class="tl-row"><span class="tl-k">' + m + '月环比（vs 上月）</span>' + utilPctSpan(ref.momPct) + '</div>' +
+      '<div class="tl-row"><span class="tl-k">全年均价（总费用÷总用量）</span><span class="tp-flat">' +
+      (st.avgPrice != null ? st.avgPrice.toFixed(2) + ' 元/' + ki.unit : '—') + '</span></div></div>';
+    return html;
+  }
+  // 本年 12 个月金额折线（纯手写 SVG，参照 car-care lineChartHtml 适配）
+  function utilChartHtml(ki, st, ref) {
+    var title = state.utilYear + ' 年' + ki.cn + '走势（元/月）';
+    var vals = st.months.map(function (x) { return x.amount; });
+    var has = vals.some(function (v) { return v > 0; });
+    if (!has) {
+      return '<div class="trend-card"><div class="trend-title">' + title + '</div>' +
+        '<div class="chart-empty">今年暂无缴费记录</div>' + utilTrendLines(st, ref, ki) + '</div>';
+    }
+    var W = 320, H = 150;
+    var x0 = 30, x1 = 296, yTop = 14, yBot = 110, yM = 130;
+    var n = 12;
+    var max = Math.max.apply(null, vals);
+    function xPos(i) { return x0 + (x1 - x0) * i / (n - 1); }
+    function yPos(v) { return max <= 0 ? (yTop + yBot) / 2 : yBot - v / max * (yBot - yTop); }
+    function tickTxt(v) { return String(Math.round(v * 10) / 10); }
+    var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="' + esc(ki.cn) + '月度缴费折线图">';
+    var i;
+    for (i = 0; i < 4; i++) {
+      var gy = yTop + (yBot - yTop) * i / 3;
+      if (i > 0) svg += '<line x1="' + x0 + '" y1="' + gy + '" x2="' + x1 + '" y2="' + gy + '" stroke="var(--line)" stroke-dasharray="3 3"/>';
+      svg += '<text x="' + (x0 - 5) + '" y="' + (gy + 3) + '" text-anchor="end" font-size="9" fill="var(--muted)">' + tickTxt(max * (3 - i) / 3) + '</text>';
+    }
+    svg += '<line x1="' + x0 + '" y1="' + yTop + '" x2="' + x0 + '" y2="' + yBot + '" stroke="var(--line)"/>';
+    svg += '<line x1="' + x0 + '" y1="' + yBot + '" x2="' + x1 + '" y2="' + yBot + '" stroke="var(--line)"/>';
+    for (i = 0; i < n; i++) {
+      if (i % 2 === 0) svg += '<text x="' + xPos(i).toFixed(1) + '" y="' + yM + '" text-anchor="middle" font-size="9" fill="var(--muted)">' + (i + 1) + '月</text>';
+    }
+    var pts = [];
+    for (i = 0; i < n; i++) pts.push(xPos(i).toFixed(1) + ',' + yPos(vals[i]).toFixed(1));
+    svg += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
+    for (i = 0; i < n; i++) {
+      svg += '<circle cx="' + xPos(i).toFixed(1) + '" cy="' + yPos(vals[i]).toFixed(1) + '" r="2.4" fill="var(--primary)" stroke="var(--surface)" stroke-width="1"/>';
+    }
+    // 参照月数值标注
+    if (ref) {
+      var ri = parseInt(ref.ym.slice(5), 10) - 1;
+      svg += '<text x="' + Math.min(xPos(ri), x1 - 2).toFixed(1) + '" y="' + Math.max(yPos(vals[ri]) - 8, yTop + 2).toFixed(1) +
+        '" text-anchor="end" font-size="10" font-weight="700" fill="var(--primary-deep)">' + tickTxt(vals[ri]) + '</text>';
+    }
+    svg += '</svg>';
+    return '<div class="trend-card"><div class="trend-title">' + title + '</div>' +
+      '<div class="chart-box">' + svg + '</div>' + utilTrendLines(st, ref, ki) + '</div>';
+  }
+  function renderUtility() {
+    var ki = utilKindInfo(state.utilKind);
+    document.querySelectorAll('#utilKindSeg button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.ukind === state.utilKind);
+    });
+    var sel = $('utilYearSel');
+    var ys = utilYearList();
+    if (ys.indexOf(state.utilYear) < 0) state.utilYear = ys[0];
+    var yh = '';
+    ys.forEach(function (y) {
+      yh += '<option value="' + y + '"' + (y === state.utilYear ? ' selected' : '') + '>' + y + '年</option>';
+    });
+    sel.innerHTML = yh;
+
+    var st = S.utilStats(state.utilKind, state.utilYear);
+    $('utilYearAmt').textContent = fmt(st.totalAmount);
+    $('utilAvg').textContent = st.avgPrice != null ? st.avgPrice.toFixed(2) : '—';
+    $('utilAvgName').textContent = '均价 元/' + ki.unit;
+    // 参照月：选中年为当年 → 本月；否则取有记录的最近月
+    var tm = S.thisMonth();
+    var ref = null;
+    if (tm.slice(0, 4) === state.utilYear) ref = st.months[parseInt(tm.slice(5), 10) - 1];
+    else for (var i = 11; i >= 0; i--) { if (st.months[i].amount > 0) { ref = st.months[i]; break; } }
+    $('utilMonthAmt').textContent = fmt(ref ? ref.amount : 0);
+    $('utilMonthName').textContent = ref ? parseInt(ref.ym.slice(5), 10) + '月缴费' : '本月缴费';
+
+    var wrap = $('utilWrap');
+    var bills = S.utilBills(state.utilKind).filter(function (b) { return b.ym.slice(0, 4) === state.utilYear; });
+    var html = utilChartHtml(ki, st, ref);
+    if (!bills.length) {
+      wrap.innerHTML = html + '<div class="empty-tip"><div class="empty-art">' + UTIL_TAB[state.utilKind].icon + '</div>' +
+        state.utilYear + ' 年暂无' + ki.cn + '记录<br>点右下角「＋ 记缴费」录入账单</div>';
+      return;
+    }
+    var groups = {};
+    bills.forEach(function (r) { (groups[r.ym] = groups[r.ym] || []).push(r); });
+    var months = Object.keys(groups).sort().reverse();
+    months.forEach(function (m) {
+      var arr = groups[m];
+      var sum = 0, usg = 0;
+      arr.forEach(function (r) { sum += r.amount; if (r.usage > 0) usg += r.usage; });
+      html += '<div class="mo-head">' + monthLabel(m) +
+        '<span class="mo-sum">合计 ' + fmt(Math.round(sum * 100) / 100) +
+        (usg > 0 ? ' · 用量 ' + (Math.round(usg * 100) / 100) + ' ' + ki.unit : '') + '</span></div>';
+      html += '<div class="rec-card">';
+      arr.forEach(function (r) {
+        html += '<div class="rec-row" data-uid="' + r.id + '">' +
+          '<span class="cat-chip">' + UTIL_TAB[r.kind].icon + '</span>' +
+          '<div class="rec-main"><div class="rec-name">' + esc(ki.cn) +
+          (r.note ? '<span class="rec-sub" style="display:inline;font-weight:400"> · ' + esc(r.note) + '</span>' : '') + '</div>' +
+          '<div class="rec-sub">用量 ' + (r.usage > 0 ? r.usage + ' ' + ki.unit : '—') +
+          ' · 单价 ' + utilPriceTxt(r.amount, r.usage, ki.unit) +
+          ' · ' + (r.payDate ? '缴于 ' + r.payDate.slice(5) : '未标记缴费日') + '</div></div>' +
+          '<div class="rec-right"><div class="rec-amt out">' + fmt(r.amount) + '</div>' +
+          '<span class="rec-edit">编辑</span></div></div>';
+      });
+      html += '</div>';
+    });
+    wrap.innerHTML = html;
+  }
+
   /* ---------- 渲染：我的页 ---------- */
   function renderMe() {
     var server = window.XJ ? window.XJ.getServer() : '';
@@ -314,10 +458,12 @@
     if (state.tab === 'salary') { fab.style.display = ''; fab.textContent = '＋ 工资'; }
     else if (state.tab === 'expense') { fab.style.display = ''; fab.textContent = '＋ 记账'; }
     else if (state.tab === 'favor') { fab.style.display = ''; fab.textContent = '＋ 人情'; }
+    else if (state.tab === 'utility') { fab.style.display = ''; fab.textContent = '＋ 记缴费'; }
     else fab.style.display = 'none';
     if (state.tab === 'salary') renderSalary();
     else if (state.tab === 'expense') renderExpense();
     else if (state.tab === 'favor') renderFavor();
+    else if (state.tab === 'utility') renderUtility();
     else renderMe();
   }
 
@@ -636,6 +782,128 @@
     }
   }
 
+  /* ---------- 水电燃：缴费表单（添加 / 编辑） ---------- */
+  function sheetUtilityForm(rec) {
+    var isEdit = !!rec;
+    var kind = isEdit ? rec.kind : state.utilKind;
+    var ki = utilKindInfo(kind);
+    var chipHtml = '';
+    Object.keys(UTIL_TAB).forEach(function (k) {
+      chipHtml += '<button type="button" data-uikind="' + k + '"' + (k === kind ? ' class="on"' : '') + '>' +
+        UTIL_TAB[k].icon + ' ' + UTIL_TAB[k].tab + '</button>';
+    });
+    openSheet(
+      '<div class="f-title">' + (isEdit ? '编辑缴费记录' : '记录缴费') + '</div>' +
+      '<div class="f-sub">保存后自动同步一笔支出到「记账」，不重复记账</div>' +
+      '<div class="f-field"><label>类型</label><div class="grid-chips grid-chips3">' + chipHtml + '</div></div>' +
+      '<div class="f-row2">' +
+      '<div class="f-field"><label>账单月份</label><input id="fUym" class="f-input" type="month" value="' + (isEdit ? rec.ym : S.thisMonth()) + '"></div>' +
+      '<div class="f-field"><label>实缴金额</label><input id="fUAmount" class="f-input" type="number" step="0.01" inputmode="decimal" placeholder="0.00" value="' + (isEdit && rec.amount ? rec.amount : '') + '"></div>' +
+      '</div>' +
+      '<div class="f-row2">' +
+      '<div class="f-field"><label id="fUUsageLbl">用量（' + ki.unit + '，选填）</label><input id="fUUsage" class="f-input" type="number" step="0.01" inputmode="decimal" placeholder="不知道可留空" value="' + (isEdit && rec.usage != null ? rec.usage : '') + '"></div>' +
+      '<div class="f-field"><label>缴费日期（选填）</label><input id="fUPayDate" class="f-input" type="date" value="' + (isEdit ? rec.payDate : '') + '"></div>' +
+      '</div>' +
+      '<div class="f-field"><label>备注</label><input id="fUNote" class="f-input" maxlength="80" placeholder="选填，≤80字" value="' + esc(isEdit ? rec.note : '') + '"></div>' +
+      (isEdit ? '<div class="f-acts2"><button id="fUDelete" class="btn danger">删除</button></div>' : '') +
+      '<button id="fUSave" class="btn primary block f-submit">保存</button>'
+    );
+    var body = $('sheetBody');
+    body.addEventListener('click', function (e) {
+      var c = e.target.closest('[data-uikind]');
+      if (!c) return;
+      kind = c.dataset.uikind;
+      ki = utilKindInfo(kind);
+      body.querySelectorAll('[data-uikind]').forEach(function (x) { x.classList.toggle('on', x === c); });
+      $('fUUsageLbl').textContent = '用量（' + ki.unit + '，选填）';
+    });
+    $('fUSave').addEventListener('click', function () {
+      var ym = $('fUym').value.trim();
+      if (!/^\d{4}-\d{2}$/.test(ym)) { toast('请填写账单月份（格式 2026-01）'); return; }
+      var amt = parseFloat($('fUAmount').value);
+      if (isNaN(amt) || amt <= 0) { toast('请填写正确的实缴金额'); return; }
+      var usageRaw = $('fUUsage').value.trim();
+      var usage = usageRaw === '' ? null : parseFloat(usageRaw);
+      if (usage !== null && (isNaN(usage) || usage < 0)) { toast('用量格式不对'); return; }
+      var data = {
+        kind: kind,
+        ym: ym,
+        amount: Math.round(amt * 100) / 100,
+        usage: usage === null ? null : Math.round(usage * 100) / 100,
+        payDate: $('fUPayDate').value || '',
+        note: $('fUNote').value.trim()
+      };
+      if (isEdit) S.billUpdate(rec.id, data);
+      else S.billAdd(data);
+      closeSheet();
+      toast(isEdit ? '已保存，记账已同步更新' : '已记缴费，并同步到记账');
+    });
+    if (isEdit) {
+      $('fUDelete').addEventListener('click', function () {
+        confirmDo('删除缴费记录', '将删除 ' + monthLabel(rec.ym) + '「' + ki.cn + ' ' + fmt(rec.amount) + '」，记账中的同步条目一并删除，并同步到其他设备，确定？', true, function () {
+          S.billRemove(rec.id);
+          closeSheet();
+          toast('已删除');
+        });
+      });
+    }
+  }
+
+  /* ---------- 水电燃：阶梯价格配置 ---------- */
+  function utilTierRow(t) {
+    t = t || {};
+    return '<div class="sal-row">' +
+      '<input class="sr-amt" data-tup type="number" step="0.01" inputmode="decimal" placeholder="用量上限(留空=不限)" value="' + (t.up != null ? t.up : '') + '">' +
+      '<input class="sr-amt" data-tprice type="number" step="0.0001" inputmode="decimal" placeholder="单价" value="' + (t.price != null ? t.price : '') + '">' +
+      '<button type="button" class="sr-rm" data-act="rmTier">✕</button></div>';
+  }
+  function sheetUtilCfg() {
+    var ki = utilKindInfo(state.utilKind);
+    var cfg = S.utilCfg(state.utilKind);
+    openSheet(
+      '<div class="f-title">阶梯价格 · ' + ki.cn + '</div>' +
+      '<div class="f-sub">基础额度内按一档计价，超出按高档计价；仅作参考展示，不影响记账金额</div>' +
+      '<div class="f-field"><label>基础额度（' + ki.unit + '）</label>' +
+      '<input id="fUBase" class="f-input" type="number" step="0.01" inputmode="decimal" value="' + cfg.base + '"></div>' +
+      '<div class="f-field"><label>阶梯单价（元/' + ki.unit + '）</label><div class="sal-sec">' +
+      '<div class="sal-sec-title">各档用量上限与单价<button type="button" class="sal-add" data-act="addTier">＋ 加一档</button></div>' +
+      '<div id="fUTiers"></div></div></div>' +
+      '<button id="fUCfgSave" class="btn primary block f-submit">保存</button>'
+    );
+    var th = '';
+    cfg.tiers.forEach(function (t) { th += utilTierRow(t); });
+    $('fUTiers').innerHTML = th;
+    var body = $('sheetBody');
+    body.addEventListener('click', function (e) {
+      if (e.target.closest('[data-act="addTier"]')) {
+        $('fUTiers').insertAdjacentHTML('beforeend', utilTierRow({}));
+        return;
+      }
+      var rm = e.target.closest('[data-act="rmTier"]');
+      if (rm) rm.closest('.sal-row').remove();
+    });
+    $('fUCfgSave').addEventListener('click', function () {
+      var base = parseFloat($('fUBase').value);
+      if (isNaN(base) || base < 0) { toast('请填写正确的基础额度'); return; }
+      var tiers = [];
+      var bad = false;
+      document.querySelectorAll('#fUTiers .sal-row').forEach(function (row) {
+        var upRaw = row.querySelector('[data-tup]').value.trim();
+        var prRaw = row.querySelector('[data-tprice]').value.trim();
+        var price = parseFloat(prRaw);
+        if (prRaw === '' || isNaN(price) || price < 0) { bad = true; return; }
+        tiers.push({ up: upRaw === '' ? null : parseFloat(upRaw), price: Math.round(price * 10000) / 10000 });
+      });
+      if (bad || !tiers.length) { toast('每一档都要填单价'); return; }
+      tiers.sort(function (a, b) {
+        return (a.up === null ? Infinity : a.up) - (b.up === null ? Infinity : b.up);
+      });
+      S.utilCfgSave(state.utilKind, tiers, Math.round(base * 100) / 100);
+      closeSheet();
+      toast('已保存阶梯价格');
+    });
+  }
+
   /* ---------- 备份 ---------- */
   function exportBackup() {
     var name = 'family-finance_' + S.todayStr().replace(/-/g, '') + '_v' + VERSION + '.json';
@@ -665,7 +933,8 @@
       reader.onload = function () {
         var obj = null;
         try { obj = JSON.parse(reader.result); } catch (e) { /* 忽略 */ }
-        if (!obj || (!Array.isArray(obj.salary) && !Array.isArray(obj.expense) && !Array.isArray(obj.favor))) {
+        if (!obj || (!Array.isArray(obj.salary) && !Array.isArray(obj.expense) &&
+          !Array.isArray(obj.favor) && !Array.isArray(obj.utility))) {
           toast('备份文件格式不对');
           return;
         }
@@ -691,6 +960,7 @@
       if (state.tab === 'salary') sheetSalary(null);
       else if (state.tab === 'expense') sheetExpense(null);
       else if (state.tab === 'favor') sheetFavor(null);
+      else if (state.tab === 'utility') sheetUtilityForm(null);
     });
 
     $('btnHome').addEventListener('click', function () {
@@ -733,6 +1003,26 @@
       if (rec) sheetFavor(rec);
     });
 
+    // 水电燃页：类型切换 / 年份筛选 / 记录缴费 / 阶梯配置 / 点行编辑
+    document.querySelectorAll('#utilKindSeg button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.utilKind = b.dataset.ukind;
+        renderUtility();
+      });
+    });
+    $('utilYearSel').addEventListener('change', function () {
+      state.utilYear = this.value;
+      renderUtility();
+    });
+    $('btnUtilRecord').addEventListener('click', function () { sheetUtilityForm(null); });
+    $('btnUtilCfg').addEventListener('click', function () { sheetUtilCfg(); });
+    $('utilWrap').addEventListener('click', function (e) {
+      var row = e.target.closest('[data-uid]');
+      if (!row) return;
+      var rec = S.utilBillGet(row.dataset.uid);
+      if (rec && !rec.del) sheetUtilityForm(rec);
+    });
+
     // 我的页
     $('opHome').addEventListener('click', function () {
       if (window.XJ) location.href = '../../index.html';
@@ -740,7 +1030,7 @@
     $('opExport').addEventListener('click', exportBackup);
     $('opImport').addEventListener('click', function () { $('importInput').click(); });
     $('opClear').addEventListener('click', function () {
-      confirmDo('清空数据', '将删除全部工资、记账与人情记录并同步到其他设备，确定？', true, function () {
+      confirmDo('清空数据', '将删除全部工资、记账、人情与水电燃记录并同步到其他设备（阶梯价恢复默认），确定？', true, function () {
         S.clearAll();
         toast('已清空');
       });

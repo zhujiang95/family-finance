@@ -421,6 +421,30 @@ input, textarea, select { font-family: inherit; }
 /* 版本号 */
 .data-ver { position: fixed; right: 8px; bottom: 52px; font-size: 10px; color: #bfae90; z-index: 40; pointer-events: none; }
 
+/* ===== 水电燃 ===== */
+.util-acts { display: flex; gap: 10px; margin-bottom: 12px; }
+.util-acts .btn { flex: 1; }
+.grid-chips3 { grid-template-columns: repeat(3, 1fr); }
+.trend-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+  padding: 12px 14px 10px;
+  margin-bottom: 12px;
+}
+.trend-title { font-size: 12.5px; font-weight: 700; color: var(--ink-2); margin-bottom: 8px; }
+.chart-box svg { width: 100%; height: auto; display: block; }
+.chart-empty { padding: 16px 0 20px; text-align: center; font-size: 12px; color: var(--muted); }
+.trend-lines { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 5px; }
+.tl-row { display: flex; align-items: center; font-size: 12px; padding: 3px 0; color: var(--ink-2); }
+.tl-row .tl-k { color: var(--muted); }
+.tp-up, .tp-down, .tp-flat { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tp-up { color: var(--danger); }
+.tp-down { color: var(--green); }
+.tp-flat { color: var(--muted); font-weight: 400; }
+.rec-edit { display: block; margin-top: 3px; font-size: 10px; color: var(--muted); }
+
 @media (max-width: 380px) {
   .brand-text h1 { font-size: 15px; }
   .stat-box b { font-size: 13px; }
