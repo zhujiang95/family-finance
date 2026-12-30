@@ -133,11 +133,14 @@
       return '<td class="n' + (cls ? ' ' + cls : '') + '">' + fmtN(v) + '</td>';
     }
     var h = '<div class="ff-tbl-wrap"><table class="ff-tbl"><thead>';
-    h += '<tr><th rowspan="2">月份</th><th rowspan="2">实发</th><th colspan="' + (gNames.length + 1) + '">应发工资</th><th colspan="' + (dNames.length + 1) + '">应扣项</th><th rowspan="2">差异</th></tr><tr>';
+    // 双行表头不用 rowspan：第二行行首放两个空占位 th（与月份/实发列位对应），
+    // 否则第二行首个项目 th 也会命中 th:first-child 粘性规则，叠盖实发列并挤压换行（2.1.33 实踩）
+    h += '<tr><th class="c-mo">月份</th><th>实发</th><th colspan="' + gNames.length + '">应发工资</th><th class="sec">应发合计</th><th colspan="' + dNames.length + '">应扣项</th><th class="sec">应扣合计</th><th>差异</th></tr>';
+    h += '<tr><th class="c-mo"></th><th></th>';
     gNames.forEach(function (n) { h += '<th>' + esc(n) + '</th>'; });
-    h += '<th class="sec">合计</th>';
+    h += '<th class="sec"></th>';
     dNames.forEach(function (n) { h += '<th>' + esc(n) + '</th>'; });
-    h += '<th class="sec">合计</th></tr></thead><tbody>';
+    h += '<th class="sec"></th><th></th></tr></thead><tbody>';
 
     var T = { actual: 0, g: 0, d: 0, gross: {}, deduct: {} };
     months.forEach(function (m) {

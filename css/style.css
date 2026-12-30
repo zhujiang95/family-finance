@@ -525,6 +525,8 @@ html[data-theme="dark"] { --tbl-sec-bg: #262119; }
   background: var(--surface); box-shadow: 1px 0 0 var(--line);
 }
 .ff-tbl thead th:first-child { background: var(--tbl-sec-bg); z-index: 3; }
+/* 月份列固定最小宽度，防表头文字被挤压竖排 */
+.ff-tbl .c-mo, .ff-tbl td.mo { min-width: 64px; }
 /* 应发/应扣组分隔列（合计）与组尾描边 */
 .ff-tbl .sec { border-left: 1px solid var(--line); }
 .ff-tbl tbody td.sec { background: var(--tbl-sec-bg); font-weight: 600; }
