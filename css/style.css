@@ -501,3 +501,39 @@ html[data-theme="dark"] {
   --data-ver-ink: #6b655b;
   color-scheme: dark;
 }
+
+/* ===== 月份×项目 总览表（工资/记账，20261230） ===== */
+:root { --tbl-sec-bg: #f3eee3; }
+html[data-theme="dark"] { --tbl-sec-bg: #262119; }
+.ff-tbl-wrap {
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface); margin-top: 10px;
+}
+.ff-tbl { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: 12px; }
+.ff-tbl th, .ff-tbl td { padding: 7px 9px; border-bottom: 1px solid var(--row-line); white-space: nowrap; }
+.ff-tbl thead th { background: var(--tbl-sec-bg); font-weight: 600; color: var(--ink-2); text-align: center; }
+.ff-tbl td.n { text-align: right; font-variant-numeric: tabular-nums; }
+.ff-tbl td.dim { color: var(--muted); opacity: .55; }
+.ff-tbl td.ok { color: #3fae78; }
+.ff-tbl td.bad { color: #d0563f; font-weight: 600; }
+.ff-tbl td.mo { font-weight: 600; }
+.ff-tbl td.mo i { font-style: normal; font-size: 10px; color: var(--muted); font-weight: 400; }
+/* 首列（月份）左冻结 */
+.ff-tbl th:first-child, .ff-tbl td:first-child {
+  position: sticky; left: 0; z-index: 2;
+  background: var(--surface); box-shadow: 1px 0 0 var(--line);
+}
+.ff-tbl thead th:first-child { background: var(--tbl-sec-bg); z-index: 3; }
+/* 应发/应扣组分隔列（合计）与组尾描边 */
+.ff-tbl .sec { border-left: 1px solid var(--line); }
+.ff-tbl tbody td.sec { background: var(--tbl-sec-bg); font-weight: 600; }
+/* 合计 / 月均 行 */
+.ff-tbl tr.sum td, .ff-tbl tr.avg td {
+  font-weight: 700; border-top: 2px solid var(--line);
+  background: var(--tbl-sec-bg); border-bottom: none;
+}
+.ff-tbl tr.sum td:first-child, .ff-tbl tr.avg td:first-child { background: var(--tbl-sec-bg); }
+.ff-tbl tr.avg td { font-weight: 400; color: var(--ink-2); border-top: none; }
+.ff-tbl tr.avg td:first-child { border-top: none; }
+.ff-tbl-hint { margin-top: 8px; font-size: 11px; color: var(--muted); text-align: center; }

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>家庭收支</title>
-<link rel="stylesheet" href="css/style.css?v=20261227b">
+<link rel="stylesheet" href="css/style.css?v=20261230c">
 <!-- 暗夜模式：主题初始化与暗色样式（宿主提供，独立运行 404 忽略） -->
 <script src="../../js/theme.js"></script>
 <!-- 独立打开时宿主脚本 404，由模块内 js/theme.js 兜底（幂等，不重复接线） -->
@@ -35,6 +35,12 @@
   <!-- 工资 -->
   <section class="view active" id="view-salary">
     <div class="scroll-area">
+      <div class="favor-tools">
+        <div class="seg" id="salSeg">
+          <button id="salModeTbl" class="on">表格</button>
+          <button id="salModeList">列表</button>
+        </div>
+      </div>
       <div class="stat-line">
         <div class="stat-box month"><b id="statMonth">¥0.00</b><span>本月实发合计</span></div>
         <div class="stat-box year"><b id="statYear">¥0.00</b><span>本年实发累计</span></div>
@@ -45,6 +51,12 @@
   <!-- 记账 -->
   <section class="view" id="view-expense">
     <div class="scroll-area">
+      <div class="favor-tools">
+        <div class="seg" id="expSeg">
+          <button id="expModeTbl" class="on">表格</button>
+          <button id="expModeList">列表</button>
+        </div>
+      </div>
       <div class="stat-line">
         <div class="stat-box in"><b id="expIncome">¥0.00</b><span>本月收入</span></div>
         <div class="stat-box out"><b id="expExpense">¥0.00</b><span>本月支出</span></div>
@@ -189,7 +201,7 @@
 <!-- 宿主环境（小家庭加载时存在；独立运行时 404 忽略） -->
 <script src="../../js/host.js?v=2.0.0"></script>
 <script src="../../js/sync.js?v=1.5.0"></script>
-<script src="js/store.js?v=20261227a"></script>
-<script src="js/app.js?v=20261227a"></script>
+<script src="js/store.js?v=20261230c"></script>
+<script src="js/app.js?v=20261230c"></script>
 </body>
 </html>

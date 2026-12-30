@@ -9,7 +9,7 @@
   var VERSION = window.FF.version;
   var S = window.FF.store;
 
-  var state = { tab: 'salary', favorYear: 'all', favorMode: 'list', utilKind: 'water', utilYear: String(new Date().getFullYear()) }; // favorMode: list | person
+  var state = { tab: 'salary', salMode: 'table', expMode: 'table', favorYear: 'all', favorMode: 'list', utilKind: 'water', utilYear: String(new Date().getFullYear()) }; // salMode/expMode: table(月份×项目总览) | list(按月卡片)
 
   var CAT_ICONS = {
     '餐饮': '🍜', '交通': '🚌', '购物': '🛍️', '居住': '🏠', '医疗': '💊',
@@ -38,6 +38,15 @@
   function monthLabel(m) {
     var p = String(m || '').split('-');
     return p[0] + '年' + parseInt(p[1], 10) + '月';
+  }
+  // 表格单元格用：千分位两位小数，无 ¥ 符号
+  function fmtN(n) {
+    n = +n || 0;
+    var neg = n < -0.004;
+    var v = Math.abs(n).toFixed(2);
+    var p = v.split('.');
+    p[0] = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (neg ? '-' : '') + p[0] + '.' + p[1];
   }
   function dayLabel(d) {
     var p = String(d || '').split('-');
@@ -96,6 +105,67 @@
   }
 
   /* ---------- 渲染：工资页 ---------- */
+  // 月份×项目 总览表（对照 Excel 工资记录表）：行=月份倒序（同人多月合并，×N 人数角标），
+  // 列=月份(冻结)/实发/应发各项+合计/应扣各项+合计/差异；底部合计、月均两行。只读，编辑走列表。
+  function salaryTableHtml() {
+    var byM = {};
+    S.salary.forEach(function (r) {
+      var o = byM[r.month] || (byM[r.month] = { jobs: 0, gross: {}, deduct: {}, actual: 0, g: 0, d: 0 });
+      o.jobs++;
+      o.actual += r.actual;
+      r.gross.forEach(function (it) { o.gross[it.name] = (o.gross[it.name] || 0) + it.amount; o.g += it.amount; });
+      r.deduct.forEach(function (it) { o.deduct[it.name] = (o.deduct[it.name] || 0) + it.amount; o.d += it.amount; });
+    });
+    var months = Object.keys(byM).sort().reverse();
+    if (!months.length) return '';
+    // 项目列按累计总额降序（工资/保险等大项排前，接近 Excel 列序）
+    var gTot = {}, dTot = {};
+    months.forEach(function (m) {
+      var o = byM[m];
+      for (var k in o.gross) gTot[k] = (gTot[k] || 0) + o.gross[k];
+      for (var k2 in o.deduct) dTot[k2] = (dTot[k2] || 0) + o.deduct[k2];
+    });
+    var gNames = Object.keys(gTot).sort(function (a, b) { return gTot[b] - gTot[a]; });
+    var dNames = Object.keys(dTot).sort(function (a, b) { return dTot[b] - dTot[a]; });
+
+    function cell(v, cls) {
+      if (!v) return '<td class="n dim">—</td>';
+      return '<td class="n' + (cls ? ' ' + cls : '') + '">' + fmtN(v) + '</td>';
+    }
+    var h = '<div class="ff-tbl-wrap"><table class="ff-tbl"><thead>';
+    h += '<tr><th rowspan="2">月份</th><th rowspan="2">实发</th><th colspan="' + (gNames.length + 1) + '">应发工资</th><th colspan="' + (dNames.length + 1) + '">应扣项</th><th rowspan="2">差异</th></tr><tr>';
+    gNames.forEach(function (n) { h += '<th>' + esc(n) + '</th>'; });
+    h += '<th class="sec">合计</th>';
+    dNames.forEach(function (n) { h += '<th>' + esc(n) + '</th>'; });
+    h += '<th class="sec">合计</th></tr></thead><tbody>';
+
+    var T = { actual: 0, g: 0, d: 0, gross: {}, deduct: {} };
+    months.forEach(function (m) {
+      var o = byM[m];
+      T.actual += o.actual; T.g += o.g; T.d += o.d;
+      for (var k in o.gross) T.gross[k] = (T.gross[k] || 0) + o.gross[k];
+      for (var k2 in o.deduct) T.deduct[k2] = (T.deduct[k2] || 0) + o.deduct[k2];
+      var diff = Math.round((o.actual - (o.g - o.d)) * 100) / 100;
+      var diffCell = Math.abs(diff) < 0.005 ? '<td class="n ok">✓</td>' : '<td class="n bad">' + fmtN(diff) + '</td>';
+      h += '<tr><td class="mo">' + m + (o.jobs > 1 ? ' <i>×' + o.jobs + '</i>' : '') + '</td>' + cell(o.actual);
+      gNames.forEach(function (n) { h += cell(o.gross[n]); });
+      h += cell(o.g, 'sec');
+      dNames.forEach(function (n) { h += cell(o.deduct[n]); });
+      h += cell(o.d, 'sec') + diffCell + '</tr>';
+    });
+    function sumRow(label, vals, cls) {
+      var r = '<tr class="' + cls + '"><td class="mo">' + label + '</td>';
+      vals.forEach(function (v) { r += cell(v); });
+      return r + '</tr>';
+    }
+    var tot = [T.actual].concat(gNames.map(function (n) { return T.gross[n] || 0; })).concat([T.g])
+      .concat(dNames.map(function (n) { return T.deduct[n] || 0; })).concat([T.d]);
+    h += sumRow('合计', tot, 'sum');
+    var n = months.length;
+    h += sumRow('月均', tot.map(function (v) { return Math.round(v / n * 100) / 100; }), 'avg');
+    h += '</tbody></table></div><div class="ff-tbl-hint">只读总览 · 增改请切「列表」</div>';
+    return h;
+  }
   function diffBadge(rec) {
     var g = 0, d = 0;
     rec.gross.forEach(function (r) { g += r.amount; });
@@ -114,11 +184,18 @@
     });
     $('statMonth').textContent = fmt(sumM);
     $('statYear').textContent = fmt(sumY);
+    $('salModeTbl').classList.toggle('on', state.salMode === 'table');
+    $('salModeList').classList.toggle('on', state.salMode === 'list');
 
     var wrap = $('salaryWrap');
     if (!S.salary.length) {
       wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">💵</div>' +
         '还没有工资记录<br>点右下角「＋ 工资」录入工资条</div>';
+      return;
+    }
+    if (state.salMode === 'table') {
+      wrap.innerHTML = salaryTableHtml();
+      $('dataVer').textContent = S.metaSalary.ver || '';
       return;
     }
     // 按月分组倒序
@@ -148,6 +225,61 @@
   }
 
   /* ---------- 渲染：记账页 ---------- */
+  // 月份×分类 总览表：行=月份倒序，列=月份(冻结)/收入/支出/结余/支出分类各项；底部合计、月均
+  function expenseTableHtml() {
+    var byM = {};
+    S.expense.forEach(function (r) {
+      var m = r.date.slice(0, 7);
+      var o = byM[m] || (byM[m] = { inc: 0, out: 0, cat: {} });
+      if (r.type === 'income') o.inc += r.amount;
+      else { o.out += r.amount; o.cat[r.cat] = (o.cat[r.cat] || 0) + r.amount; }
+    });
+    var months = Object.keys(byM).sort().reverse();
+    if (!months.length) return '';
+    // 分类列：CAT_ICONS 固定顺序优先，自定义分类按名称追加
+    var catSet = {};
+    months.forEach(function (m) { for (var k in byM[m].cat) catSet[k] = 1; });
+    var order = Object.keys(CAT_ICONS);
+    var cats = Object.keys(catSet).sort(function (a, b) {
+      var ia = order.indexOf(a), ib = order.indexOf(b);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a < b ? -1 : 1;
+    });
+    function cell(v) {
+      if (!v) return '<td class="n dim">—</td>';
+      return '<td class="n">' + fmtN(v) + '</td>';
+    }
+    var T = { inc: 0, out: 0, cat: {} };
+    months.forEach(function (m) {
+      var o = byM[m];
+      T.inc += o.inc; T.out += o.out;
+      for (var k in o.cat) T.cat[k] = (T.cat[k] || 0) + o.cat[k];
+    });
+    var h = '<div class="ff-tbl-wrap"><table class="ff-tbl"><thead><tr><th>月份</th><th>收入</th><th>支出</th><th>结余</th>';
+    cats.forEach(function (c) { h += '<th>' + esc(c) + '</th>'; });
+    h += '</tr></thead><tbody>';
+    months.forEach(function (m) {
+      var o = byM[m];
+      h += '<tr><td class="mo">' + m + '</td>' + cell(o.inc) + cell(o.out) +
+        cell(Math.round((o.inc - o.out) * 100) / 100);
+      cats.forEach(function (c) { h += cell(o.cat[c]); });
+      h += '</tr>';
+    });
+    function sumRow(label, vals, cls) {
+      var r = '<tr class="' + cls + '"><td class="mo">' + label + '</td>';
+      vals.forEach(function (v) { r += cell(v); });
+      return r + '</tr>';
+    }
+    var tot = [T.inc, T.out, Math.round((T.inc - T.out) * 100) / 100]
+      .concat(cats.map(function (c) { return T.cat[c] || 0; }));
+    h += sumRow('合计', tot, 'sum');
+    var n = months.length;
+    h += sumRow('月均', tot.map(function (v) { return Math.round(v / n * 100) / 100; }), 'avg');
+    h += '</tbody></table></div><div class="ff-tbl-hint">只读总览 · 记一笔请点「＋ 记账」或切「列表」</div>';
+    return h;
+  }
   function renderExpense() {
     var tm = S.thisMonth();
     var income = 0, expense = 0;
@@ -178,11 +310,17 @@
       });
     }
     $('catBars').innerHTML = barHtml;
+    $('expModeTbl').classList.toggle('on', state.expMode === 'table');
+    $('expModeList').classList.toggle('on', state.expMode === 'list');
 
     var wrap = $('expenseWrap');
     if (!S.expense.length) {
       wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🧾</div>' +
         '还没有账目<br>点右下角「＋ 记账」记一笔</div>';
+      return;
+    }
+    if (state.expMode === 'table') {
+      wrap.innerHTML = expenseTableHtml();
       return;
     }
     var groups = {};
@@ -996,6 +1134,12 @@
       state.favorMode = 'person';
       renderFavor();
     });
+
+    // 工资/记账页：表格(月份×项目总览) ↔ 列表 切换
+    $('salModeTbl').addEventListener('click', function () { state.salMode = 'table'; renderSalary(); });
+    $('salModeList').addEventListener('click', function () { state.salMode = 'list'; renderSalary(); });
+    $('expModeTbl').addEventListener('click', function () { state.expMode = 'table'; renderExpense(); });
+    $('expModeList').addEventListener('click', function () { state.expMode = 'list'; renderExpense(); });
     $('favorWrap').addEventListener('click', function (e) {
       var row = e.target.closest('[data-vid]');
       if (!row) return;
