@@ -837,7 +837,8 @@
         }
         var msg = type === 'income' ? '已记收入 ' + fmt(data.amount) : '已记支出 ' + fmt(data.amount);
         closeSheet();
-        toast(favorOk ? msg + '，已同时记入人情来往' : msg);
+        toast(favorOk ? msg + '，已同时记入人情来往'
+          : (cat === '人情' ? msg + '（人情来往未记上：存储空间不足）' : msg));
         return;
       }
       closeSheet();
@@ -966,6 +967,8 @@
       var usageRaw = $('fUUsage').value.trim();
       var usage = usageRaw === '' ? null : parseFloat(usageRaw);
       if (usage !== null && (isNaN(usage) || usage < 0)) { toast('用量格式不对'); return; }
+      // 用量填 0 会被存储层归一为「未记用量」（null）：明确提示，避免用户以为 0 被记录
+      if (usage === 0) { toast('用量 0 将按「未记用量」保存'); }
       var data = {
         kind: kind,
         ym: ym,

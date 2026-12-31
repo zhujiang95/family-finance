@@ -18,7 +18,7 @@
  * 备份导出：AndroidBridge.saveBackup(json, fileName)
  */
 window.FF = window.FF || {};
-window.FF.version = '1.4.1';
+window.FF.version = '1.4.2';
 
 (function () {
   'use strict';
@@ -60,8 +60,9 @@ window.FF.version = '1.4.1';
     return fallback;
   }
   function saveJSON(key, val) {
-    try { localStorage.setItem(key, JSON.stringify(val)); }
-    catch (e) { if (store.onQuota) store.onQuota(); }
+    // 返回落盘结果（2026-12-31 体检）：配额满时调用方（favorAdd 等）才能如实提示而非假成功
+    try { localStorage.setItem(key, JSON.stringify(val)); return true; }
+    catch (e) { if (store.onQuota) store.onQuota(); return false; }
   }
   function genVer() {
     var n = new Date();
@@ -71,7 +72,8 @@ window.FF.version = '1.4.1';
       Math.random().toString(36).slice(2, 6);
   }
   function newId() {
-    return 'f' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
+    // 随机段 1e12：多端同毫秒新建时旧 1e4 段碰撞概率偏高，id 撞车会被并集合并吞记录
+    return 'f' + Date.now().toString(36) + Math.floor(Math.random() * 1e12).toString(36);
   }
   function pad2(x) { x = String(x); return x.length < 2 ? '0' + x : x; }
   function todayStr() {
@@ -220,20 +222,16 @@ window.FF.version = '1.4.1';
   window.FF.store = store;
 
   function persistSalary() {
-    saveJSON(KEY_SALARY, store.salary);
-    saveJSON(KEY_META_SALARY, store.metaSalary);
+    return saveJSON(KEY_SALARY, store.salary) && saveJSON(KEY_META_SALARY, store.metaSalary);
   }
   function persistExpense() {
-    saveJSON(KEY_EXPENSE, store.expense);
-    saveJSON(KEY_META_EXPENSE, store.metaExpense);
+    return saveJSON(KEY_EXPENSE, store.expense) && saveJSON(KEY_META_EXPENSE, store.metaExpense);
   }
   function persistFavor() {
-    saveJSON(KEY_FAVOR, store.favor);
-    saveJSON(KEY_META_FAVOR, store.metaFavor);
+    return saveJSON(KEY_FAVOR, store.favor) && saveJSON(KEY_META_FAVOR, store.metaFavor);
   }
   function persistUtility() {
-    saveJSON(KEY_UTILITY, store.utility);
-    saveJSON(KEY_META_UTILITY, store.metaUtility);
+    return saveJSON(KEY_UTILITY, store.utility) && saveJSON(KEY_META_UTILITY, store.metaUtility);
   }
 
   // 确保 water/elec/gas 三条阶梯价配置存在（缺失时用默认值补齐，静默写入）
@@ -326,16 +324,18 @@ window.FF.version = '1.4.1';
   // 数据版本刷新 + 标脏（所有写操作都经此持久化并触发防抖推送）
   function bump(which) {
     var meta = { ver: genVer(), ts: Date.now(), dirty: true };
-    if (which === 'salary') { store.metaSalary = meta; persistSalary(); }
-    else if (which === 'expense') { store.metaExpense = meta; persistExpense(); }
-    else if (which === 'utility') { store.metaUtility = meta; persistUtility(); }
-    else { store.metaFavor = meta; persistFavor(); }
+    var ok = true;
+    if (which === 'salary') { store.metaSalary = meta; ok = persistSalary(); }
+    else if (which === 'expense') { store.metaExpense = meta; ok = persistExpense(); }
+    else if (which === 'utility') { store.metaUtility = meta; ok = persistUtility(); }
+    else { store.metaFavor = meta; ok = persistFavor(); }
     if (window.XJSync) {
       var sec = which === 'salary' ? SEC_SALARY : which === 'expense' ? SEC_EXPENSE :
         which === 'utility' ? SEC_UTILITY : SEC_FAVOR;
       window.XJSync.markDirty(sec);
     }
     if (store.onChange) store.onChange(); // 本地写操作即时刷新 UI
+    return ok; // 落盘结果：favorAdd 据此如实返回，写失败不假成功
   }
 
   /* ---------- 冲突合并 ---------- */
@@ -362,7 +362,12 @@ window.FF.version = '1.4.1';
       var i = idx[r.id];
       if (i === undefined) return;
       var l = out[i];
-      if ((l.del ? 1 : 0) !== (r.del ? 1 : 0)) out[i] = l.del ? l : r;
+      if ((l.del ? 1 : 0) !== (r.del ? 1 : 0)) {
+        // 删除态不是无条件胜出：删除时间晚于对方最后编辑（delTs >= ts）才保留删除侧，
+        // 否则「B 删除、A 之后编辑同一条」会静默吞掉 A 的编辑（同 recipe unionDelWin 口径）
+        if (l.del) { if ((l.delTs || 0) >= (r.ts || 0)) out[i] = l; }
+        else { if ((r.delTs || 0) >= (l.ts || 0)) out[i] = r; }
+      }
     });
     return out;
   }
@@ -451,7 +456,10 @@ window.FF.version = '1.4.1';
       dir: data.dir, amount: data.amount, note: data.note, ts: Date.now()
     });
     store.favor.push(r);
-    bump('favor');
+    if (!bump('favor')) {
+      store.favor.pop(); // 写盘失败回滚内存并如实报失败（原实现恒返回 id，UI 假提示成功）
+      return null;
+    }
     return r.id;
   };
   store.favorUpdate = function (id, patch) {
@@ -569,7 +577,8 @@ window.FF.version = '1.4.1';
       payDate: patch.payDate !== undefined ? patch.payDate : cur.payDate,
       note: patch.note !== undefined ? patch.note : cur.note,
       deviceId: cur.deviceId,
-      ts: cur.ts, del: cur.del, delTs: cur.delTs
+      // 编辑刷新 ts：合并按 ts 判新旧 + 删除态按 delTs>=ts 仲裁，不刷新会被旧删除/旧版本吞掉
+      ts: Date.now(), del: cur.del, delTs: cur.delTs
     });
     for (var i = 0; i < store.utility.length; i++) {
       if (store.utility[i].id === id && !isCfgRec(store.utility[i])) { store.utility[i] = n; break; }
